@@ -263,6 +263,11 @@ sudo systemctl status kubelet --no-pager      # activating (auto-restart)
 
 **Sur `master` uniquement.**
 
+```bash
+cd ~/k8s-install
+vagrant ssh master 
+```
+
 **4.1** — Initialisez le cluster avec le CIDR de Pods `10.244.0.0/16`.
 
 <details><summary>Correction</summary>
@@ -486,6 +491,11 @@ openssl x509 -pubkey -in /etc/kubernetes/pki/ca.crt \
 
 **6.2** — Exécutez la jonction sur `worker1` et `worker2`.
 
+```bash
+cd ~/k8s-install
+vagrant ssh worker1 
+```
+
 <details><summary>Correction</summary>
 
 ```bash
@@ -520,9 +530,9 @@ kubectl get nodes
 
 ```text
 NAME      STATUS   ROLES           AGE   VERSION
-master   Ready    control-plane   25m   v1.35.4
-worker1   Ready    worker          3m    v1.35.4
-worker2   Ready    worker          2m    v1.35.4
+master   Ready    control-plane   25m   v1.36.5
+worker1   Ready    worker          3m    v1.36.5
+worker2   Ready    worker          2m    v1.36.5
 ```
 
 Le rôle `worker` est purement cosmétique : c'est un label, sans aucun effet fonctionnel.
