@@ -7,9 +7,9 @@
 
 | Machine | IP | Rôle | CPU / RAM minimum |
 | --- | --- | --- | --- |
-| `master1` | 10.20.30.10 | control plane | 2 vCPU / 2 Go |
-| `worker1` | 10.20.30.11 | worker | 1 vCPU / 2 Go |
-| `worker2` | 10.20.30.12 | worker | 1 vCPU / 2 Go |
+| `master` | 10.10.10.10 | control plane | 2 vCPU / 2 Go |
+| `worker1` | 10.10.10.11 | worker | 1 vCPU / 2 Go |
+| `worker2` | 10.10.10.12 | worker | 1 vCPU / 2 Go |
 
 > ⚠️ **Tout ce lab se déroule en SSH sur les VM du cluster ADMIN.** Ne touchez pas au cluster APP.
 
@@ -23,7 +23,7 @@
 
 ---
 
-## Partie 1 : Préparer l'infrastructure
+## Partie 1 : Préparer l'infrastructure (Déjà fait)
 
 > Compétence CKA : *prepare infrastructure for installing a Kubernetes cluster*.
 > **À exécuter sur les trois machines.**
@@ -34,13 +34,13 @@
 
 ```bash
 sudo tee -a /etc/hosts <<'HOSTS'
-10.20.30.10 master1
-10.20.30.11 worker1
-10.20.30.12 worker2
+10.10.10.10 master
+10.10.10.11 worker1
+10.10.10.12 worker2
 HOSTS
 
 # Vérifier que le hostname est le bon (il sert de nom de nœud)
-hostnamectl set-hostname master1     # adapter sur chaque machine
+hostnamectl set-hostname master     # adapter sur chaque machine
 ping -c1 worker1
 ```
 
@@ -136,7 +136,7 @@ pour Calico.
 
 ---
 
-## Partie 2 : Le runtime de conteneurs (CRI)
+## Partie 2 : Le runtime de conteneurs (CRI) - Déjà installé
 
 > Compétence CKA : *understand extension interfaces such as CNI, CSI, and CRI*.
 
@@ -261,7 +261,7 @@ sudo systemctl status kubelet --no-pager      # activating (auto-restart)
 
 ## Partie 4 : Initialiser le plan de contrôle
 
-**Sur `master1` uniquement.**
+**Sur `master` uniquement.**
 
 **4.1** — Initialisez le cluster avec le CIDR de Pods `10.244.0.0/16`.
 
@@ -276,8 +276,7 @@ sudo kubeadm config images pull
 
 sudo kubeadm init \
   --pod-network-cidr=10.244.0.0/16 \
-  --apiserver-advertise-address=10.20.30.10 \
-  --node-name=master1
+  --apiserver-advertise-address=<IP_MASTER>
 ```
 
 Variante déclarative, plus proche de la pratique réelle :
@@ -287,11 +286,11 @@ Variante déclarative, plus proche de la pratique réelle :
 apiVersion: kubeadm.k8s.io/v1beta4
 kind: InitConfiguration
 localAPIEndpoint:
-  advertiseAddress: 10.20.30.10
+  advertiseAddress: <IP_MASTER>
   bindPort: 6443
 nodeRegistration:
   criSocket: unix:///run/containerd/containerd.sock
-  name: master1
+  name: master
 ---
 apiVersion: kubeadm.k8s.io/v1beta4
 kind: ClusterConfiguration
@@ -300,7 +299,7 @@ networking:
   podSubnet: 10.244.0.0/16
   serviceSubnet: 10.96.0.0/12
   dnsDomain: cluster.local
-controlPlaneEndpoint: "10.20.30.10:6443"
+controlPlaneEndpoint: "<IP_MASTER>:6443"
 ```
 
 ```bash
@@ -353,7 +352,7 @@ sudo cp -i /etc/kubernetes/admin.conf $HOME/.kube/config
 sudo chown $(id -u):$(id -g) $HOME/.kube/config
 
 kubectl get nodes
-# master1   NotReady   control-plane   1m   v1.35.4
+# Le statut est probablement "NotReady" car le réseau n'est pas encore installé.
 ```
 
 **`NotReady` est attendu** : il n'y a pas encore de réseau de Pods.
@@ -386,7 +385,7 @@ sudo grep staticPodPath /var/lib/kubelet/config.yaml
 2. `--etcd-certfile=/etc/kubernetes/pki/apiserver-etcd-client.crt` et
    `--etcd-keyfile=.../apiserver-etcd-client.key`, validés par
    `--etcd-cafile=/etc/kubernetes/pki/etcd/ca.crt`. **Retenez ces chemins** : ils resserviront
-   tels quels au Lab 13.
+   plus tard.
 3. **2379** pour les clients (l'API Server), **2380** pour la communication entre membres etcd.
    Séparer les deux permet d'appliquer des politiques réseau distinctes et d'utiliser des
    autorités de certification différentes.
@@ -403,37 +402,27 @@ sudo grep staticPodPath /var/lib/kubelet/config.yaml
 Sans CNI, les Pods n'ont pas d'IP et CoreDNS reste `Pending`. C'est le second point d'extension au
 programme.
 
-**5.1** — Installez **Cilium** (le même CNI que sur le cluster APP).
+**5.1** — Installez **Calico** (Différent du CNI installé sur le cluster APP).
 
-<details><summary>Correction — Cilium</summary>
+Il est nécessaire d'installer l'opérateur Tigera puis de configurer l'instance Calico pour qu'elle corresponde au CIDR défini lors de l'initialisation (`10.244.0.0/16`).
 
-```bash
-# Installer la CLI Cilium
-CILIUM_CLI_VERSION=$(curl -s https://raw.githubusercontent.com/cilium/cilium-cli/main/stable.txt)
-curl -L --fail --remote-name-all \
-  https://github.com/cilium/cilium-cli/releases/download/${CILIUM_CLI_VERSION}/cilium-linux-amd64.tar.gz
-sudo tar xzvfC cilium-linux-amd64.tar.gz /usr/local/bin
-rm cilium-linux-amd64.tar.gz
-
-# Installer Cilium dans le cluster
-cilium install --set ipam.operator.clusterPoolIPv4PodCIDRList=10.244.0.0/16
-
-cilium status --wait
-kubectl get pods -A
-kubectl get nodes          # master1 passe à Ready
-```
-
-</details>
-
-<details><summary>Variante — Calico</summary>
+<details>
+<summary>Correction YAML & Commandes </summary>
 
 ```bash
+# 1. Installer l'opérateur Tigera (Pré-requis standard pour Calico v3+)
 kubectl create -f https://raw.githubusercontent.com/projectcalico/calico/v3.28.0/manifests/tigera-operator.yaml
 
-curl -O https://raw.githubusercontent.com/projectcalico/calico/v3.28.0/manifests/custom-resources.yaml
-# Éditer le champ cidr pour qu'il corresponde à --pod-network-cidr
+# 2. Télécharger le manifeste des ressources personnalisées
+curl https://raw.githubusercontent.com/projectcalico/calico/v3.28.0/manifests/custom-resources.yaml -O
+
+# 3. Éditer le fichier custom-resources.yaml
+# Assurez-vous que le champ "cidr" correspond à 10.244.0.0/16
 vi custom-resources.yaml
+
 ```
+
+**Contenu à modifier dans `custom-resources.yaml` :**
 
 ```yaml
 apiVersion: operator.tigera.io/v1
@@ -444,15 +433,17 @@ spec:
   calicoNetwork:
     ipPools:
     - blockSize: 26
-      cidr: 10.244.0.0/16          # DOIT correspondre à --pod-network-cidr
+      cidr: 10.244.0.0/16  # <--- Important : Doit matcher le --pod-network-cidr
       encapsulation: VXLANCrossSubnet
       natOutgoing: Enabled
       nodeSelector: all()
+
 ```
 
 ```bash
+# 4. Appliquer la configuration
 kubectl create -f custom-resources.yaml
-watch kubectl get pods -n calico-system
+
 ```
 
 </details>
@@ -470,7 +461,7 @@ kubectl get nodes -o jsonpath='{.items[*].spec.podCIDR}'
 
 ## Partie 6 : Joindre les workers
 
-**6.1** — Récupérez la commande de jonction depuis `master1`.
+**6.1** — Récupérez la commande de jonction depuis `master`.
 
 <details><summary>Correction</summary>
 
@@ -498,7 +489,7 @@ openssl x509 -pubkey -in /etc/kubernetes/pki/ca.crt \
 <details><summary>Correction</summary>
 
 ```bash
-sudo kubeadm join 10.20.30.10:6443 \
+sudo kubeadm join 10.10.10.10:6443 \
   --token <TOKEN> \
   --discovery-token-ca-cert-hash sha256:<HASH>
 ```
@@ -514,7 +505,7 @@ Que fait `kubeadm join` ?
 
 </details>
 
-**6.3** — Validez depuis `master1` et étiquetez les workers.
+**6.3** — Validez depuis `master` et étiquetez les workers.
 
 <details><summary>Correction</summary>
 
@@ -529,7 +520,7 @@ kubectl get nodes
 
 ```text
 NAME      STATUS   ROLES           AGE   VERSION
-master1   Ready    control-plane   25m   v1.35.4
+master   Ready    control-plane   25m   v1.35.4
 worker1   Ready    worker          3m    v1.35.4
 worker2   Ready    worker          2m    v1.35.4
 ```
@@ -575,7 +566,7 @@ CNI, DNS.
 
 ```bash
 # Depuis le poste de travail
-scp user@10.20.30.10:~/.kube/config ~/.kube/config-admin
+# accédez à votre machine master à l'aide de Vagrant et copier le kubeconfig pour le mettre sur le poste Hôte dans ~/.kube/config-admin par exemple.
 
 # Fusionner avec la configuration existante
 KUBECONFIG=~/.kube/config:~/.kube/config-admin kubectl config view --flatten > /tmp/merged

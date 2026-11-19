@@ -1,9 +1,9 @@
-# LAB 13 — Sauvegarde et restauration de etcd
+# LAB 03 — Sauvegarde et restauration de etcd
 
 > **Cluster : `cluster-admin`** ⚠️ | **Durée : ~45 min**
 > **Domaines CKA :** Cluster Architecture (25 %) — *manage the lifecycle of clusters* ·
 > Troubleshooting (30 %) — *diagnose problems with cluster components*
-> **Prérequis :** Lab 11.
+> **Prérequis :** Lab 01.
 
 **etcd** est la base de données clé/valeur qui contient **la totalité** de l'état du cluster :
 objets, configuration, Secrets. Tout le reste — les Pods, les nœuds — peut être reconstruit. Pas
