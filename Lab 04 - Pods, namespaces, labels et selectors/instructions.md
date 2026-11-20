@@ -1,184 +1,149 @@
-# LAB 04 — Pods, namespaces, labels et selectors
+# LAB 04 - Pods, namespaces et labels
 
-> **Cluster : `cluster-app`** | **Durée : ~55 min**
-> **Domaines CKA :** Workloads & Scheduling (15 %) · Services & Networking (20 %, connectivité entre Pods)
-> **Prérequis :** Lab 00 terminé, alias `k` et variable `$do` en place.
+> **Cluster : `cluster-app`** | **Durée : ~40 min**
+> **Domaines CKA :** Workloads & Scheduling (15 %) · Services & Networking (20 %) - *understand connectivity between Pods* ·
+> Troubleshooting (30 %) - *manage and evaluate container output streams*
+> **Prérequis :** Lab 00 (alias `k`, variable `$do`, contexte `cluster-app`).
 
-Le **Pod** est l'unité atomique de Kubernetes. Vous ne déployez jamais un conteneur : vous déployez
-un Pod, qui contient un ou plusieurs conteneurs partageant le même réseau (même IP, même
-`localhost`) et les mêmes volumes.
+Le **Pod** est la plus petite unité déployable de Kubernetes. On ne déploie jamais un conteneur
+seul : on déploie un Pod, qui contient un ou plusieurs conteneurs partageant la même IP et les
+mêmes volumes. Ce lab pose les bases manipulées dans tous les labs suivants, ainsi que la
+**méthode de diagnostic** que vous réutiliserez jusqu'à la fin de la formation.
 
 ## Objectifs
 
-1. Explorer le cluster et comprendre le rôle des **namespaces**.
-2. Créer des Pods en mode **impératif** puis **déclaratif**.
-3. Inspecter, lire les logs, entrer dans un conteneur, rediriger un port.
-4. Organiser les objets avec les **labels**, les retrouver avec les **selectors**.
-5. Vérifier la **connectivité entre Pods**, y compris entre namespaces.
+1. Cloisonner avec les **namespaces** et fixer un namespace par défaut.
+2. Créer un **Pod** en mode impératif puis déclaratif, et l'inspecter (`describe`, `logs`, `exec`).
+3. Constater le réseau "à plat" de Kubernetes.
+4. Organiser et filtrer les objets avec les **labels**, **selectors** et **annotations**.
+5. Appliquer la méthode de diagnostic sur trois Pods en erreur.
+
+**Documentation utile :** [Pods](https://kubernetes.io/docs/concepts/workloads/pods/) · [Namespaces](https://kubernetes.io/docs/concepts/overview/working-with-objects/namespaces/) · [Labels et selectors](https://kubernetes.io/docs/concepts/overview/working-with-objects/labels/) · [Annotations](https://kubernetes.io/docs/concepts/overview/working-with-objects/annotations/) · [Débugger un Pod](https://kubernetes.io/docs/tasks/debug/debug-application/debug-pods/)
+
+**Images utilisées :** `public.ecr.aws/wizetraining/nginx:latest` et `public.ecr.aws/wizetraining/busybox:latest`.
+
+```bash
+kubectl config use-context cluster-app
+```
 
 ---
 
-## Partie 1 : Namespaces
+## Partie 1 : Pods et namespaces en mode impératif
 
-Un namespace est un **cloisonnement administratif** : il partitionne les noms, et sert de point
-d'accroche aux quotas (Lab 09) et au RBAC (Lab 14). Ce n'est **pas** un cloisonnement réseau.
+L'approche **impérative** consiste à donner des ordres directs en ligne de commande (`run`,
+`create`, `delete`). C'est la plus rapide pour tester, et la plus utilisée le jour de l'examen.
 
-**1.1** — Listez les namespaces existants et expliquez le rôle de chacun.
+**1.1 - Lancer un serveur Web**
 
-<details><summary>Correction</summary>
+Lancez un Pod nommé `webserver`, image `public.ecr.aws/wizetraining/nginx:latest`, dans le
+namespace `default`. Relevez ensuite :
 
-```bash
-k get namespaces
-# ou : k get ns
-```
-
-| Namespace | Rôle |
-| --- | --- |
-| `default` | là où atterrissent vos objets si vous ne précisez rien |
-| `kube-system` | les composants du cluster (CoreDNS, kube-proxy, CNI…) — on n'y déploie pas d'appli |
-| `kube-public` | lisible sans authentification ; contient surtout la ConfigMap `cluster-info` |
-| `kube-node-lease` | les *leases* de heartbeat des nœuds (détection de panne de nœud) |
-
-```bash
-# Le contenu de kube-public, lisible même anonymement
-k get configmap cluster-info -n kube-public -o yaml
-```
-
-</details>
-
-**1.2** — Créez un namespace `k8s-lab` et faites-en votre namespace courant.
+* son adresse IP ;
+* le nœud sur lequel il a été placé ;
+* son état et les événements de son démarrage (commande `describe`).
 
 <details><summary>Correction</summary>
 
 ```bash
-k create ns k8s-lab
-
-# Devenir "résident" du namespace, pour éviter de taper -n à chaque commande
-k config set-context --current --namespace=k8s-lab
-
-# Vérification
-k config view --minify | grep namespace
+kubectl run webserver --image=public.ecr.aws/wizetraining/nginx:latest
+kubectl get pods -o wide          # colonnes IP et NODE
+kubectl describe pod webserver    # section Events en bas : Scheduled, Pulling, Pulled, Created, Started
 ```
 
-⏱️ **Réflexe examen** — beaucoup de tâches CKA précisent un namespace. Positionner le namespace
-courant une fois vaut mieux que d'oublier `-n` une fois sur dix.
-
-🔎 **Piège CKA** — pensez à **revenir** au namespace attendu entre deux tâches. Une réponse
-parfaite dans le mauvais namespace vaut zéro point.
+La colonne `NODE` est la décision du **scheduler**, la colonne `IP` est attribuée par le **CNI**
+(Cilium). Ni l'une ni l'autre ne sont choisies par vous.
 
 </details>
 
-**1.3** — Certaines ressources ne sont pas *namespacées*. Lesquelles ?
+**1.2 - Isolation par namespace et unicité des noms**
+
+1. Créez un namespace `k8s-lab`.
+2. Lancez-y un Pod nommé `tools`, image `public.ecr.aws/wizetraining/busybox:latest`, qui exécute
+   la commande `sleep 1000` (sans commande, busybox s'arrête immédiatement).
+3. Tentez de créer un **second** Pod nommé `tools` dans ce même namespace. Que se passe-t-il ?
+   Et dans le namespace `default` ?
 
 <details><summary>Correction</summary>
 
 ```bash
-# Les ressources namespacées
-k api-resources --namespaced=true | head -20
+kubectl create ns k8s-lab
+kubectl run tools --image=public.ecr.aws/wizetraining/busybox:latest -n k8s-lab -- sleep 1000
 
-# Les ressources globales au cluster
-k api-resources --namespaced=false
+# Doublon dans le même namespace : échec
+kubectl run tools --image=public.ecr.aws/wizetraining/busybox:latest -n k8s-lab -- sleep 1000
+# Error from server (AlreadyExists): pods "tools" already exists
+
+# Même nom dans un autre namespace : accepté
+kubectl run tools --image=public.ecr.aws/wizetraining/busybox:latest -n default -- sleep 1000
+kubectl delete pod tools -n default
 ```
 
-On y trouve : `nodes`, `persistentvolumes`, `storageclasses`, `clusterroles`,
-`clusterrolebindings`, `namespaces` eux-mêmes, `customresourcedefinitions`…
+Le nom d'un objet est unique **par type et par namespace**.
 
-Conséquence pratique : supprimer un namespace supprime tous les Pods qu'il contient, mais **pas**
-les PersistentVolumes qu'ils utilisaient.
+🔎 **Piège CKA** - le `--` sépare les options de `kubectl` de la commande passée au conteneur.
+Tout ce qui suit `--` est envoyé tel quel au conteneur.
 
 </details>
 
----
+**1.3 - Fixer un namespace par défaut**
 
-## Partie 2 : Pods en mode impératif
-
-**2.1** — Lancez un Pod `webserver` à partir de l'image `nginx`, dans le namespace `k8s-lab`.
-Sur quel nœud a-t-il atterri ? Quelle est son IP ?
+Faites de `k8s-lab` votre namespace courant, de façon à ne plus avoir à taper `-n k8s-lab`.
+Vérifiez avec `kubectl get pods` sans option.
 
 <details><summary>Correction</summary>
 
 ```bash
-k run webserver --image=nginx
-k get pods -o wide
+kubectl config set-context --current --namespace=k8s-lab
+kubectl config view --minify | grep namespace
+kubectl get pods          # affiche "tools"
 ```
 
-La colonne `NODE` donne le nœud choisi par le **scheduler**, la colonne `IP` l'adresse attribuée
-par le CNI (Cilium). Ces deux décisions ne sont pas les vôtres : le scheduler place, le CNI adresse.
+⏱️ **Réflexe examen** - chaque tâche de l'examen précise un namespace. Une réponse parfaite dans le
+mauvais namespace vaut **zéro point**. Positionnez le namespace au début de la tâche, et revenez
+à `default` à la fin.
 
 </details>
 
-**2.2** — Lancez un Pod `tools` à partir de `busybox` qui exécute `sleep 3600`.
+**1.4 - Communication inter-Pods**
+
+Depuis le Pod `tools` (namespace `k8s-lab`), envoyez 3 `ping` vers l'IP du Pod `webserver`
+(namespace `default`). L'isolation **administrative** par namespace bloque-t-elle la communication
+**réseau** ?
 
 <details><summary>Correction</summary>
 
 ```bash
-k run tools --image=busybox -- sleep 3600
+IP=$(kubectl get pod webserver -n default -o jsonpath='{.status.podIP}')
+kubectl exec -it tools -n k8s-lab -- ping -c 3 $IP
+kubectl exec -it tools -n k8s-lab -- wget -qO- $IP | head -5
 ```
 
-🔎 **Piège CKA** — le `--` sépare les options de `kubectl` de la commande passée au conteneur.
-Sans `sleep`, `busybox` termine immédiatement et le Pod boucle en `CrashLoopBackOff` : ce n'est pas
-une panne, c'est un conteneur qui a fini son travail.
-
-</details>
-
-**2.3** — Tentez de créer un **second** Pod nommé `tools` dans le même namespace. Que se passe-t-il ?
-
-<details><summary>Réponse</summary>
-
-```text
-Error from server (AlreadyExists): pods "tools" already exists
-```
-
-Le nom d'un objet est unique **par type et par namespace**. Vous pouvez avoir un Pod `tools` dans
-`default` et un autre dans `k8s-lab` : ce sont deux objets distincts, dont les noms DNS diffèrent
-(`tools.default` vs `tools.k8s-lab`).
-
-</details>
-
-**2.4** — Les quatre commandes d'inspection. Pour le Pod `webserver` :
-affichez ses détails et ses événements, lisez ses logs, ouvrez un shell dedans, et rendez-le
-accessible depuis votre poste sur `http://localhost:8080`.
-
-<details><summary>Correction</summary>
-
-```bash
-# 1. Tout savoir : configuration, état, ÉVÉNEMENTS (la section la plus utile)
-k describe pod webserver
-
-# 2. La sortie standard du conteneur
-k logs webserver
-k logs webserver -f                 # suivre en direct
-k logs webserver --tail=20          # les 20 dernières lignes
-
-# 3. Entrer dans le conteneur
-k exec -it webserver -- /bin/bash
-# ou une seule commande :
-k exec webserver -- nginx -v
-
-# 4. Tunnel depuis votre poste vers le Pod
-k port-forward pod/webserver 8080:80
-```
-
-⏱️ **Réflexe examen** — devant un Pod qui ne démarre pas, `describe` d'abord (la cause est presque
-toujours dans les `Events` en bas), `logs` ensuite. Vous systématiserez ce réflexe au Lab 15.
+**Le ping passe.** Le modèle réseau de Kubernetes impose que tout Pod puisse joindre tout autre
+Pod, **sans NAT**, quel que soit son nœud ou son namespace. Le namespace est une frontière
+administrative (noms, droits, quotas), **pas** une frontière réseau. Pour cloisonner le réseau,
+il faut des **NetworkPolicies**.
 
 </details>
 
 ---
 
-## Partie 3 : Pods en mode déclaratif
+## Partie 2 : Approche déclarative (YAML)
 
-C'est l'approche de production : l'état désiré est décrit dans un fichier, versionné dans Git.
+C'est la méthode de production : l'état désiré est décrit dans un fichier, versionné dans Git, et
+appliqué par `kubectl apply`.
 
-**3.1** — Générez (sans créer) le manifeste d'un Pod `tools2`, image `busybox`,
-commande `sleep 1500`, dans `k8s-lab`. Puis appliquez-le.
+**2.1 - Générer puis appliquer un manifeste**
+
+Générez, **sans créer le Pod**, le fichier `pod-tools2.yaml` décrivant un Pod `tools2` (image
+busybox ECR, commande `sleep 1500`, namespace `k8s-lab`). Lisez-le, puis appliquez-le.
 
 <details><summary>Correction</summary>
 
 ```bash
-k run tools2 --image=busybox -n k8s-lab $do -- sleep 1500 > pod-tools2.yaml
+kubectl run tools2 --image=public.ecr.aws/wizetraining/busybox:latest -n k8s-lab $do -- sleep 1500 > pod-tools2.yaml
 cat pod-tools2.yaml
-k apply -f pod-tools2.yaml
+kubectl apply -f pod-tools2.yaml
+kubectl get pods -n k8s-lab
 ```
 
 ```yaml
@@ -191,72 +156,70 @@ metadata:
   namespace: k8s-lab
 spec:
   containers:
-  - args: ["sleep", "1500"]
-    image: busybox
+  - args:
+    - sleep
+    - "1500"
+    image: public.ecr.aws/wizetraining/busybox:latest
     name: tools2
 ```
 
+⏱️ **Réflexe examen** - n'écrivez jamais un manifeste de zéro : `--dry-run=client -o yaml`
+(la variable `$do` du Lab 00) produit un squelette valide en une seconde.
+
 </details>
 
-**3.2** — Modifiez l'image du Pod `tools2` en `busybox:1.36`. Que constatez-vous ?
+**2.2 - Un Pod est quasi-immuable**
 
-<details><summary>Correction et explication</summary>
+Essayez de modifier la commande du Pod `tools2` (`kubectl edit pod tools2`, changez `1500` en
+`2000`). Que répond l'API ? Comment appliquer quand même ce changement ?
 
-```bash
-k edit pod tools2
-# ou : k set image pod/tools2 tools2=busybox:1.36
-```
-
-L'image **est** modifiable à chaud sur un Pod (le conteneur est recréé). En revanche, la plupart
-des autres champs ne le sont pas :
+<details><summary>Correction</summary>
 
 ```text
-The Pod "tools2" is invalid: spec: Forbidden: pod updates may not change fields other than
+error: pods "tools2" is invalid ... spec: Forbidden: pod updates may not change fields other than
 `spec.containers[*].image`, `spec.initContainers[*].image`, `spec.activeDeadlineSeconds`,
-`spec.tolerations` (only additions) ...
+`spec.tolerations` (only additions to existing tolerations) ...
 ```
 
-Un Pod est **quasi-immuable**. Pour changer autre chose, il faut le recréer :
+Sur un Pod existant, seuls quelques champs sont modifiables (l'image notamment). Pour le reste,
+il faut **recréer** le Pod :
 
 ```bash
-k replace --force -f pod-tools2.yaml     # delete + create en une commande
+kubectl replace --force -f pod-tools2.yaml    # supprime puis recrée
 ```
 
-C'est précisément pour cette raison qu'on n'exploite jamais des Pods nus en production, mais des
-Deployments (Lab 02), qui savent remplacer les Pods pour vous.
+C'est précisément pour cette raison qu'on n'exploite pas de Pods "nus" en production, mais des
+**Deployments** (Lab 05), qui savent remplacer leurs Pods pour vous.
 
 </details>
 
 ---
 
-## Partie 4 : Labels et selectors
+## Partie 3 : Labels, selectors et annotations
 
-Avec quelques centaines de Pods, le nom ne suffit plus. Les **labels** classent, les **selectors**
-retrouvent. Tout le reste de Kubernetes en dépend : un Service choisit ses Pods par selector, un
-ReplicaSet reconnaît ses Pods par selector, un NetworkPolicy désigne ses cibles par selector.
+Les **labels** sont des paires clé/valeur attachées aux objets ; les **selectors** les filtrent.
+Tout Kubernetes repose dessus : un Service choisit ses Pods par selector, un Deployment reconnaît
+ses Pods par selector, une NetworkPolicy désigne ses cibles par selector.
 
-**4.1** — Créez un namespace `dev` portant le label `formation=k8s`.
+**3.1 - Labelliser un namespace et des Pods**
+
+1. Créez un namespace `dev` et ajoutez-lui le label `formation=k8s`.
+2. Écrivez un fichier `nginx-labels.yaml` qui crée un Pod `nginx1` dans `dev`, image nginx ECR,
+   avec le label `app=frontend`. Appliquez-le.
+3. Ajoutez au Pod `nginx1`, **en ligne de commande**, le label `rel=beta`.
+4. Lancez en une seule commande un Pod `nginx2` dans `dev` avec les labels `app=frontend` et
+   `rel=stable`.
 
 <details><summary>Correction</summary>
 
 ```bash
-k create ns dev
-k label namespace dev formation=k8s
-
-k get ns --show-labels
+kubectl create ns dev
+kubectl label ns dev formation=k8s
+kubectl get ns dev --show-labels
 ```
 
-Notez que tous les namespaces portent déjà automatiquement le label
-`kubernetes.io/metadata.name=<nom>`. Il est très pratique dans les NetworkPolicies (Lab 06).
-
-</details>
-
-**4.2** — Dans `dev`, créez par YAML un Pod `nginx1` (image `nginx`) portant le label
-`app=frontend`.
-
-<details><summary>Correction — nginx-labels.yaml</summary>
-
 ```yaml
+# nginx-labels.yaml
 apiVersion: v1
 kind: Pod
 metadata:
@@ -267,168 +230,214 @@ metadata:
 spec:
   containers:
   - name: nginx
-    image: nginx
-    ports:
-    - containerPort: 80
+    image: public.ecr.aws/wizetraining/nginx:latest
 ```
 
 ```bash
-k apply -f nginx-labels.yaml
+kubectl apply -f nginx-labels.yaml
+kubectl label pod nginx1 -n dev rel=beta
+kubectl run nginx2 --image=public.ecr.aws/wizetraining/nginx:latest -n dev --labels="app=frontend,rel=stable"
 ```
+
+Pour **modifier** un label existant, il faut `--overwrite` ; pour le **supprimer**, on suffixe la
+clé d'un tiret :
+
+```bash
+kubectl label pod nginx1 -n dev rel=alpha --overwrite
+kubectl label pod nginx1 -n dev rel-
+kubectl label pod nginx1 -n dev rel=beta
+```
+
+Notez aussi que chaque namespace porte automatiquement le label
+`kubernetes.io/metadata.name=<nom>` : il vous servira avec les NetworkPolicies.
 
 </details>
 
-**4.3** — Vous avez oublié la version. Ajoutez `rel=beta` à `nginx1` **sans le recréer**.
-Puis créez `nginx2` avec `app=frontend` et `rel=stable`.
+**3.2 - Filtrer avec les selectors**
+
+Dans le namespace `dev` :
+
+* affichez les Pods avec les colonnes `app` et `rel` ;
+* listez uniquement les Pods `rel=stable` ;
+* listez les Pods qui **possèdent** la clé `rel`, puis ceux qui **ne la possèdent pas** ;
+* listez les Pods dont `rel` vaut `beta` **ou** `stable`.
 
 <details><summary>Correction</summary>
 
 ```bash
-k label -n dev pod nginx1 rel=beta
-k run nginx2 --image=nginx -n dev --labels="app=frontend,rel=stable"
-
-# Écraser un label existant exige --overwrite
-k label -n dev pod nginx1 rel=alpha --overwrite
-k label -n dev pod nginx1 rel=beta  --overwrite
-
-# Supprimer un label : suffixer la clé par un tiret
-k label -n dev pod nginx1 rel-
-k label -n dev pod nginx1 rel=beta
+kubectl get po -n dev -L app,rel
+kubectl get po -n dev -l rel=stable
+kubectl get po -n dev -l rel                     # présence de la clé
+kubectl get po -n dev -l '!rel'                  # absence : quotes obligatoires pour le shell
+kubectl get po -n dev -l 'rel in (beta,stable)'
+kubectl get po -n dev -l app=frontend,rel=beta   # la virgule est un ET logique
 ```
+
+🔎 **Piège CKA** - il n'existe **pas de OU** entre deux clés différentes : `a=1,b=2` signifie
+« a=1 **et** b=2 ». Le seul OU possible est `in (...)` sur une même clé.
 
 </details>
 
-**4.4** — Affichez les labels, puis filtrez :
+**3.3 - Annotations**
 
-* les Pods en version `stable` ;
-* les Pods qui **possèdent** le label `rel`, quelle qu'en soit la valeur ;
-* les Pods qui ne le possèdent **pas** ;
-* les Pods dont `rel` vaut `beta` **ou** `stable`.
+Ajoutez au Pod `nginx1` l'annotation `wizetraining.com/equipe-responsable="les K8S dev"`, puis
+retrouvez-la. Peut-on filtrer des Pods sur une annotation avec `-l` ?
 
 <details><summary>Correction</summary>
 
 ```bash
-k get po -n dev --show-labels          # tous les labels
-k get po -n dev -L app,rel             # en colonnes
-
-k get po -n dev -l rel=stable          # égalité
-k get po -n dev -l rel                 # présence de la clé
-k get po -n dev -l '!rel'              # absence (quoter pour le shell !)
-k get po -n dev -l 'rel in (beta,stable)'
-k get po -n dev -l 'rel notin (beta)'
-k get po -n dev -l app=frontend,rel=beta    # la virgule = ET logique
+kubectl annotate pod nginx1 -n dev wizetraining.com/equipe-responsable="les K8S dev"
+kubectl describe pod nginx1 -n dev | grep -A2 Annotations
 ```
 
-🔎 **Piège CKA** — il n'y a **pas de OU** entre deux clés différentes. `a=1,b=2` signifie
-« a=1 **et** b=2 ». Le seul OU disponible est `in (…)` sur une même clé.
-
-</details>
-
-**4.5 — Annotations.** Ajoutez à `nginx1` l'annotation
-`wizetraining.com/equipe=les K8S dev`, puis vérifiez.
-
-<details><summary>Correction et différence avec un label</summary>
-
-```bash
-k annotate -n dev pod nginx1 wizetraining.com/equipe="les K8S dev"
-k describe pod -n dev nginx1 | grep -A2 Annotations
-```
+Non : une annotation ne se sélectionne pas.
 
 | | Label | Annotation |
 | --- | --- | --- |
-| Sert à | **sélectionner** des objets | porter des **métadonnées** |
-| Interrogeable par selector | oui | **non** |
-| Taille | 63 caractères max par valeur | jusqu'à 256 Ko |
-| Exemples réels | `app`, `tier`, `env` | `kubectl.kubernetes.io/last-applied-configuration`, les annotations d'un Ingress Controller |
+| Sert à | **sélectionner** des objets | porter des **métadonnées** (contact, outil, configuration d'un contrôleur) |
+| Filtrable avec `-l` | oui | non |
+| Taille de la valeur | 63 caractères max | jusqu'à 256 Ko |
 
 </details>
 
-**4.6 — Suppression par selector.** Supprimez d'une seule commande tous les Pods de `dev`
-portant `app=frontend`.
+**3.4 - Placer un Pod grâce à un label de nœud**
+
+1. Ajoutez le label `disk=ssd` sur **un seul** de vos workers.
+2. Écrivez `pod-ssd.yaml` : un Pod `pod-ssd` dans `dev`, image nginx ECR, label `app=backend`,
+   qui doit **obligatoirement** s'exécuter sur un nœud portant `disk=ssd` (champ `nodeSelector`).
+3. Vérifiez sur quel nœud il tourne.
 
 <details><summary>Correction</summary>
 
 ```bash
-k delete po -n dev -l app=frontend
-
-# Accélérer une suppression qui traîne (le grace period par défaut est de 30 s)
-k delete po -n dev -l app=frontend --force --grace-period=0
+kubectl label node worker-node02 disk=ssd
+kubectl get nodes -L disk
 ```
+
+```yaml
+# pod-ssd.yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pod-ssd
+  namespace: dev
+  labels:
+    app: backend
+spec:
+  nodeSelector:
+    disk: "ssd"
+  containers:
+  - name: nginx
+    image: public.ecr.aws/wizetraining/nginx:latest
+```
+
+```bash
+kubectl apply -f pod-ssd.yaml
+kubectl get pod pod-ssd -n dev -o wide      # NODE = worker-node02
+```
+
+Vous approfondirez le placement (taints, affinités) au Lab 12.
 
 </details>
 
 ---
 
-## Partie 5 : Connectivité entre Pods
+## Partie 4 : 🩺 Diagnostic - la méthode
 
-Compétence CKA explicite : *understand connectivity between Pods*.
+Toute panne applicative se diagnostique dans le **même ordre**. Retenez-le, vous l'appliquerez
+dans chacun des labs suivants.
 
-**5.1** — Récupérez l'IP du Pod `webserver` (namespace `k8s-lab`), puis depuis un Pod du namespace
-`dev`, joignez-le. Le changement de namespace bloque-t-il le réseau ?
+```text
+1. kubectl get pods -o wide        → quel est l'ÉTAT ? sur quel nœud ? combien de RESTARTS ?
+2. kubectl describe pod <nom>      → section EVENTS, en bas : la cause est là dans 80 % des cas
+3. kubectl logs <nom>              → qu'a écrit l'application ?
+4. kubectl logs <nom> --previous   → et avant le dernier redémarrage ?
+5. kubectl exec -it <nom> -- sh    → entrer voir (fichiers, réseau, variables)
+```
+
+Créez les trois Pods suivants dans le namespace `dev`, **sans regarder la correction** :
+
+```bash
+kubectl run panne-1 -n dev --image=public.ecr.aws/wizetraining/nginx:latest \
+  --overrides='{"spec":{"nodeSelector":{"disk":"nvme"}}}'
+kubectl run panne-2 -n dev --image=public.ecr.aws/wizetraining/ngnix:latest
+kubectl run panne-3 -n dev --image=public.ecr.aws/wizetraining/busybox:latest
+```
+
+**4.1** - Pour chacun des trois Pods : quel est son état, quelle est la cause exacte, et quelle
+commande vous l'a révélée ?
+
+**4.2** - Corrigez `panne-2` sans le supprimer (rappel : l'image est l'un des rares champs
+modifiables d'un Pod).
+
+**4.3** - Pour `panne-3`, affichez les logs de l'instance **précédente** du conteneur et son code
+de sortie. Le conteneur a-t-il vraiment « planté » ?
 
 <details><summary>Correction</summary>
 
 ```bash
-IP=$(k get pod webserver -n k8s-lab -o jsonpath='{.status.podIP}')
-echo $IP
-
-k run testeur --image=busybox -n dev --rm -it --restart=Never -- wget -qO- $IP
+kubectl get pods -n dev
 ```
 
-**Résultat : ça passe.** Le modèle réseau de Kubernetes impose trois règles :
+```text
+NAME      READY   STATUS             RESTARTS
+panne-1   0/1     Pending            0
+panne-2   0/1     ImagePullBackOff   0
+panne-3   0/1     CrashLoopBackOff   3
+```
 
-1. Tout Pod peut joindre tout autre Pod **sans NAT**, quel que soit le nœud.
-2. Tout nœud peut joindre tout Pod sans NAT.
-3. L'IP qu'un Pod voit de lui-même est celle que les autres voient.
-
-Le namespace est une frontière **administrative**, pas réseau. Pour construire une frontière
-réseau, il faut des **NetworkPolicies** — c'est l'objet du Lab 06.
-
-⏱️ **Réflexe examen** — `--rm -it --restart=Never` crée un Pod jetable, exécute la commande et le
-supprime. C'est l'outil de diagnostic réseau le plus rapide de l'examen.
-
-</details>
-
-**5.2** — Sur quel nœud tourne `tools` ? Trouvez-le de deux manières.
-
-<details><summary>Correction</summary>
+**`panne-1` - Pending**
 
 ```bash
-k get pods -n k8s-lab -o wide
-k get pod tools -n k8s-lab -o jsonpath='{.spec.nodeName}'
+kubectl describe pod panne-1 -n dev | tail -5
+# FailedScheduling ... 0/4 nodes are available: ... didn't match Pod's node affinity/selector
 ```
 
-</details>
+`Pending` = **le scheduler n'a trouvé aucun nœud**. Aucun nœud ne porte `disk=nvme`.
+Les autres causes classiques de `Pending` : ressources insuffisantes, taint non tolérée, volume
+non disponible (vous les rencontrerez aux Labs 08 et 12).
 
-**5.3 — Bonus.** Deux conteneurs dans un même Pod partagent `localhost`. Vérifiez-le.
-
-<details><summary>Correction</summary>
-
-```yaml
-apiVersion: v1
-kind: Pod
-metadata:
-  name: deux-conteneurs
-  namespace: k8s-lab
-spec:
-  containers:
-  - name: web
-    image: nginx
-  - name: client
-    image: busybox
-    command: ["sh", "-c", "sleep 3600"]
-```
+**`panne-2` - ImagePullBackOff**
 
 ```bash
-k apply -f deux-conteneurs.yaml
-k exec -it deux-conteneurs -c client -- wget -qO- localhost:80
+kubectl describe pod panne-2 -n dev | tail -5
+# Failed to pull image "public.ecr.aws/wizetraining/ngnix:latest": ... not found
+kubectl set image pod/panne-2 -n dev panne-2=public.ecr.aws/wizetraining/nginx:latest
+kubectl get pod panne-2 -n dev -w
 ```
 
-Le conteneur `client` joint `nginx` sur `localhost` : les deux conteneurs partagent le même
-*network namespace*, donc la même IP et la même pile de ports. Conséquence immédiate : **deux
-conteneurs d'un même Pod ne peuvent pas écouter sur le même port.**
+Faute de frappe dans le nom de l'image (`ngnix`). Les autres causes : tag inexistant, registre
+privé sans identifiants, limitation de débit du registre.
 
-🔎 **Piège CKA** — avec plusieurs conteneurs, `kubectl logs` et `kubectl exec` exigent `-c <nom>`.
+**`panne-3` - CrashLoopBackOff**
+
+```bash
+kubectl logs panne-3 -n dev --previous
+kubectl describe pod panne-3 -n dev | grep -A4 "Last State"
+# Reason: Completed   Exit Code: 0
+```
+
+Le conteneur n'a **pas planté** : busybox sans commande exécute un shell qui se termine aussitôt,
+avec un code de sortie `0`. Mais un Pod a par défaut `restartPolicy: Always` : Kubernetes le
+relance en boucle, en espaçant les tentatives (10 s, 20 s, 40 s... jusqu'à 5 min). C'est ce
+qu'indique `CrashLoopBackOff`.
+
+| Code de sortie | Signification |
+| --- | --- |
+| `0` | le conteneur a terminé son travail normalement |
+| `1` | erreur applicative |
+| `127` | commande introuvable |
+| `137` | tué par SIGKILL - souvent un dépassement mémoire (OOMKilled) |
+| `143` | arrêt propre par SIGTERM |
+
+🔎 **Piège CKA** - sur un Pod qui redémarre en boucle, `kubectl logs` montre l'instance
+**actuelle**, souvent vide car elle vient de démarrer. **`--previous`** est indispensable.
+
+⏱️ **Réflexe examen** - pour voir d'un coup d'œil ce qui se passe dans un namespace :
+
+```bash
+kubectl get events -n dev --sort-by=.lastTimestamp | tail -20
+```
 
 </details>
 
@@ -437,19 +446,25 @@ conteneurs d'un même Pod ne peuvent pas écouter sur le même port.**
 ## 🧹 Nettoyage
 
 ```bash
-k delete ns dev
-k delete pod webserver tools tools2 deux-conteneurs -n k8s-lab --ignore-not-found
+kubectl delete pod pod-ssd nginx1 nginx2 panne-1 panne-2 panne-3 -n dev
+# Suppression de masse par selector (ce qu'il resterait avec app=frontend)
+kubectl delete po -n dev -l app=frontend
+kubectl delete pod webserver -n default
+kubectl label node worker-node02 disk-
+kubectl config set-context --current --namespace=default
 ```
 
-Gardez le namespace `k8s-lab`, il resservira.
+Conservez les namespaces `dev` et `k8s-lab` : ils ne gênent pas la suite.
 
 ---
 
 ## Points clés CKA
 
-* Le namespace cloisonne les **noms**, les **quotas** et les **droits** — jamais le **réseau**.
+* Le namespace cloisonne les **noms**, les **droits** et les **quotas**, jamais le **réseau**.
+* `kubectl config set-context --current --namespace=<ns>` : le premier geste de chaque tâche.
+* `--dry-run=client -o yaml` pour générer, `kubectl apply -f` pour appliquer.
 * Un Pod est quasi-immuable : seule l'image (et quelques champs) se modifie à chaud.
-* `describe` → section `Events` : le premier réflexe de diagnostic.
-* Les selectors ne connaissent que le **ET** ; le OU n'existe que via `in (…)`.
-* Label = pour sélectionner. Annotation = pour documenter ou configurer un contrôleur.
-* Tout Pod joint tout Pod, sans NAT, quel que soit le nœud ou le namespace.
+* Les selectors ne connaissent que le **ET** ; le OU n'existe que via `in (...)`.
+* Méthode de diagnostic : `get` → **`describe` (Events)** → `logs` → **`logs --previous`** → `exec`.
+* `Pending` = pas de nœud. `ImagePullBackOff` = image introuvable. `CrashLoopBackOff` = le
+  conteneur sort en boucle : lisez le **code de sortie**.
